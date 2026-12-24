@@ -4,7 +4,7 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { requestOtp, verifyOtpAndSignIn } from '@/lib/otp';
 import { normalizePhone, isValidPhone } from '@/lib/format';
-import { otpUnified } from '@/lib/env';
+import { getWhatsAppProvider } from '@/lib/whatsapp';
 import { NEXT_COOKIE, NEXT_COOKIE_MAX_AGE, isSafeNextPath, safeNextPath } from '@/lib/safeNext';
 
 /**
@@ -31,6 +31,7 @@ const REQUEST_ERRORS: Record<string, string> = {
   RATE_LIMITED: 'طلبت الرمز ثلاث مرات خلال ساعة. انتظر قليلاً ثم حاول.',
   INVALID_PHONE: 'رقم الجوال غير صالح.',
   SEND_FAILED: 'تعذّر إرسال الرمز على واتساب. تأكد من الرقم وحاول مرة أخرى.',
+  NOT_CONNECTED: 'إرسال الرموز غير مفعّل بعد — لم تُربط مفاتيح واتساب. راجع الإدارة.',
   UNAVAILABLE: 'الخدمة غير متاحة الآن. حاول بعد قليل.',
 };
 
@@ -146,7 +147,8 @@ async function readPending(): Promise<Pending | null> {
   }
 }
 
-/** هل نحن في وضع الرمز الموحّد؟ تستخدمه الواجهة لعرض تنبيه. */
+/** هل نحن في وضع الرمز الموحّد؟ يتبع المزوّد الفعلي لا البيئة وحدها. */
 export async function isUnifiedOtpMode(): Promise<boolean> {
-  return otpUnified;
+  const provider = await getWhatsAppProvider();
+  return provider.mode === 'mock';
 }

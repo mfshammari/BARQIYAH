@@ -3,8 +3,9 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { createAdminClient, adminClientAvailable } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { getWhatsAppProvider } from '@/lib/whatsapp';
-import { env, otpUnified } from '@/lib/env';
+import { env } from '@/lib/env';
 import { formatOtp, formatRecoveryCode, phoneToEmail } from '@/lib/otpCodes';
+import { decideOtpMode } from '@/lib/otpPolicy';
 
 /**
  * دخول العميل بجواله عبر رمز تحقّق يصله على واتساب.
@@ -12,16 +13,31 @@ import { formatOtp, formatRecoveryCode, phoneToEmail } from '@/lib/otpCodes';
  * الفريق يبقى على البريد وكلمة المرور — مسار موثوق لا يتعطّل بتعطّل
  * قناة خارجية، ولا يُقفل الباب على الإدارة إن انخفض تقييم الرقم.
  *
- * **الرمز الموحّد:** ما دامت مفاتيح Meta غير مضبوطة فلا سبيل لإيصال
- * رمز فعلاً، فيُقبل رمز واحد معروف ويُعرض في الشاشة ليعمل التدفّق
- * كاملاً. بضبط المفاتيح يتحوّل تلقائياً إلى رمز عشوائي يُرسَل.
+ * **الرمز الموحّد — للتطوير وحده:** بلا ربط حقيقي مع Meta لا سبيل
+ * لإيصال رمز، فيُقبل رمز واحد معروف ويُعرض في الشاشة ليعمل التدفّق.
+ * على الإنتاج يُرفَض الدخول بدل ذلك: موقع حيّ برمز معروف يعني أن كل
+ * من يعرف رقماً مسجَّلاً يدخل حسابه.
+ *
+ * والقرار يتبع **المزوّد الفعلي** لا متغيّرات البيئة وحدها: المفاتيح
+ * تُقبل من البيئة أو من لوحة الأدمن (integration_settings)، فلو رُبطت
+ * من اللوحة وحدها كان الإرسال حقيقياً والرمز موحّداً — وهي الثغرة.
  */
+
+/** القرار بالحالة الفعلية: المزوّد (بيئةً أو لوحةَ أدمن) والبيئة والإذن. */
+async function otpMode() {
+  const provider = await getWhatsAppProvider();
+  return decideOtpMode({
+    providerIsMock: provider.mode === 'mock',
+    isProduction: process.env.NODE_ENV === 'production',
+    allowMockSend: process.env.ALLOW_MOCK_SEND === '1',
+  });
+}
 
 export { phoneToEmail, isPhoneEmail, PHONE_EMAIL_DOMAIN } from '@/lib/otpCodes';
 
-/** رمز من ست خانات. في وضع المحاكاة رمز موحّد معروف. */
-export function generateOtp(): string {
-  if (otpUnified) return env.mockOtpCode;
+/** رمز من ست خانات. في وضع المحاكاة المسموح رمز موحّد معروف. */
+export function generateOtp(unified: boolean): string {
+  if (unified) return env.mockOtpCode;
   return formatOtp(randomInt(0, 1_000_000));
 }
 
@@ -32,7 +48,10 @@ export function generateRecoveryCode(): string {
 
 export type RequestOtpResult =
   | { ok: true; expiresAt: string; unifiedCode?: string }
-  | { ok: false; error: 'RATE_LIMITED' | 'INVALID_PHONE' | 'SEND_FAILED' | 'UNAVAILABLE' };
+  | {
+      ok: false;
+      error: 'RATE_LIMITED' | 'INVALID_PHONE' | 'SEND_FAILED' | 'UNAVAILABLE' | 'NOT_CONNECTED';
+    };
 
 /**
  * يولّد رمزاً، يخزّن بصمته وحدها في القاعدة (مع حد ٣ طلبات/ساعة)،
@@ -41,8 +60,12 @@ export type RequestOtpResult =
 export async function requestOtp(phoneE164: string): Promise<RequestOtpResult> {
   if (!adminClientAvailable) return { ok: false, error: 'UNAVAILABLE' };
 
+  const decision = await otpMode();
+  if (decision.mode === 'refuse') return { ok: false, error: 'NOT_CONNECTED' };
+  const unified = decision.mode === 'unified';
+
   const admin = createAdminClient();
-  const code = generateOtp();
+  const code = generateOtp(unified);
 
   const { data, error } = await admin.rpc('request_otp', {
     p_phone: phoneE164,
@@ -63,8 +86,8 @@ export async function requestOtp(phoneE164: string): Promise<RequestOtpResult> {
     return { ok: false, error: 'SEND_FAILED' };
   }
 
-  if (otpUnified) {
-    // لا إرسال حقيقي بلا مفاتيح Meta — الرمز يُعرض في الشاشة
+  if (unified) {
+    // لا إرسال حقيقي بلا ربط Meta — الرمز يُعرض في الشاشة (تطوير فقط)
     return { ok: true, expiresAt: row.expires_at!, unifiedCode: code };
   }
 
